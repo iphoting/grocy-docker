@@ -1,0 +1,28 @@
+---
+version: 2
+updates:
+  # PHP base image in the Dockerfile (FROM lines). Patch releases arrive
+  # through the weekly rebuild; this opens a pull request when a new PHP
+  # minor/major or Debian release tag appears. Check Grocy's "Platform
+  # Support" list before merging.
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: php
+
+  # nginx in the example compose file used by CI.
+  - package-ecosystem: docker-compose
+    directory: /example
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: nginx
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: ci

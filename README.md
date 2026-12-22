@@ -26,28 +26,31 @@ Grocy's database migrations are one-way. Back up before pulling a new version; g
 
 ## Upgrading PHP
 
-The PHP runtime follows the Docker Official image named in `Dockerfile`:
+The PHP runtime is built on the Docker Official image named in both `FROM` lines of `Dockerfile`:
 
 ```dockerfile
-ARG PHP_IMAGE=docker.io/library/php:8.5-fpm-trixie
+FROM docker.io/library/php:8.5-fpm-trixie AS source
+FROM docker.io/library/php:8.5-fpm-trixie AS php
 ```
 
 - **Patch releases and Debian security updates** (8.5.x) need no edit. CI rebuilds `grocy-php` every Monday with a fresh pull of the base image, and on every push to `main`. On the host, `docker compose pull && docker compose up -d` picks them up.
-- **A new minor or major PHP version** (for example 8.6): first check that Grocy supports it (the "Platform support" section of Grocy's README). Then change the tag in `PHP_IMAGE`, for example to `php:8.6-fpm-trixie`, and open a pull request. CI builds and smoke-tests the runtime with the current code image. Merging publishes it as `latest`, `8.6` and `8.6-YYYYMMDD`. The `8.5` tags stay as they were, so a host pinned to `grocy-php:8.5` does not move.
-- **A new Debian release** (for example trixie to forky): change the suffix of the same tag and check that the `apt-get install` package names in `Dockerfile` still exist there.
+- **A new minor or major PHP version, or a new Debian release** (for example `8.6-fpm-trixie`): Dependabot opens a pull request when the tag appears. Before merging, check that Grocy supports that PHP version (the "Platform Support" section of Grocy's README; 4.8.1 lists PHP 8.5). CI builds and smoke-tests the runtime with the current code image. Merging publishes it as `latest`, `8.6` and `8.6-YYYYMMDD`. The `8.5` tags stay as they were, so a host pinned to `grocy-php:8.5` does not move.
+- **By hand**, change both `FROM` lines to the same new tag (CI fails if they differ). For a new Debian release, also check that the `apt-get install` package names still exist there.
 
 The PHP version only changes the runtime. The Grocy data volume and the code image stay the same.
 
 ## Upgrading nginx
 
-nginx is the stock Docker Official image and is not built here. Its version lives in the Compose file of the host (in `iphoting/ansible-rpi`, the role default `grocy_nginx_image`):
+nginx is the stock Docker Official image and is not built here.
 
-- **`nginx:stable-trixie`** (the host default) follows the stable line on Debian trixie. Patch releases and the yearly move to the next stable version (for example 1.30 to 1.32) arrive with `docker compose pull && docker compose up -d`, with no edit.
-- **To pin a version**, use a tag such as `nginx:1.30-trixie` instead, and change it by hand to upgrade.
-- **A new Debian release**: change the `-trixie` suffix.
-- After a major nginx change, run `docker compose exec grocy nginx -t` to check that the Grocy site config still loads. The config in `example/nginx-grocy.conf` uses only long-standing directives.
+- **On the host** (`iphoting/ansible-rpi`, role default `grocy_nginx_image`), it runs `nginx:stable-trixie`. That tag follows the stable line on Debian trixie, so patch releases and the yearly move to the next stable version (for example 1.30 to 1.32) arrive with `docker compose pull && docker compose up -d`, with no edit. Dependabot cannot watch Ansible variables, which is why the host uses this moving tag rather than a version.
+- **A new Debian release** means changing the `-trixie` suffix by hand on the host.
+- **In this repository**, `example/compose.yaml` pins `nginx:1.30-trixie` so that CI runs against a known version. Dependabot opens a pull request when a newer `-trixie` tag appears, which tests the Grocy site config against it before the host moves.
+- After a major nginx change, `docker compose exec grocy nginx -t` checks that the Grocy site config still loads.
 
-`example/compose.yaml` pins `nginx:1.30-trixie` so that CI runs against a known version.
+## Upgrading Grocy itself
+
+Dependabot cannot watch Grocy releases (they are a zip download, not an image or package). Follow "Upgrading Grocy" above by hand.
 
 ## First run
 

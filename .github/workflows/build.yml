@@ -102,7 +102,9 @@ jobs:
         id: tags
         run: |
           ver=$(sed -n 's/^ARG GROCY_VERSION=//p' Dockerfile)
-          php=$(sed -n 's/^ARG PHP_IMAGE=.*:\([0-9]*\.[0-9]*\).*/\1/p' Dockerfile)
+          php=$(sed -n 's/^FROM docker\.io\/library\/php:\([0-9]*\.[0-9]*\)-.* AS php$/\1/p' Dockerfile)
+          bases=$(sed -n 's/^FROM \(docker\.io\/library\/php:[^ ]*\) AS .*/\1/p' Dockerfile | sort -u | wc -l)
+          test "$bases" = 1  # both FROM lines must name the same PHP base
           test -n "$ver" && test -n "$php"
           {
             echo "code<<EOF"
