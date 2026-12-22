@@ -58,6 +58,15 @@ nginx is the stock Docker Official image and is not built here.
 
 Dependabot cannot watch Grocy releases (they are a zip download, not an image or package); the "Watch Grocy releases" workflow does that instead (see "Upgrading Grocy" above).
 
+## Safety checks at start
+
+Each time the PHP container starts, before PHP-FPM:
+
+- **Pre-upgrade backup:** when the Grocy version in the code image differs from the one the data was last used with, it saves a consistent copy of `grocy.db` to `data/backups/grocy-<previous version>-<UTC time>.db` (SQLite `VACUUM INTO`) before Grocy runs its one-way migrations. It keeps the newest 5 copies; set `GROCY_KEEP_BACKUPS` to change that. Data migrated from another image has no recorded version, so its first backup is named `grocy-unknown-…`.
+- **Downgrade guard:** if the database has a migration newer than the code image knows, for example after pinning an older `grocy-code` tag, the container stops with an error instead of running old code on a newer database.
+
+These do not replace your regular backups; `data/backups` lives on the same volume as the database.
+
 ## First run
 
 On an empty data volume the PHP container copies in `config.php` and the default plugins. It never overwrites an existing `config.php`, and it clears the compiled view cache whenever the Grocy version changes. Files in the data volume are owned by `www-data` (uid 33).

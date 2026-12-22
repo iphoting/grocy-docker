@@ -83,17 +83,34 @@ jobs:
           test -f data/grocy.db
           docker compose exec -T grocy-php stat -c '%U' /var/www/grocy/data/grocy.db | grep -qx www-data
 
-      - name: Check compose up recreates on a new code image under the same tag
+      - name: Check an upgrade recreates the containers and backs up the database
         working-directory: example
         env:
           GROCY_CODE_IMAGE: grocy-code:ci
           GROCY_PHP_IMAGE: grocy-php:ci
         run: |
-          printf 'FROM grocy-code:ci\nCOPY probe /ci-probe\n' > /tmp/Dockerfile.probe
-          echo probe > /tmp/probe
-          docker build -t grocy-code:ci -f /tmp/Dockerfile.probe /tmp
+          # A "new release" under the same tag: another version.json.
+          mkdir -p /tmp/probe
+          printf '{"Version": "9.9.9", "ReleaseDate": "2099-01-01"}\n' > /tmp/probe/version.json
+          printf 'FROM grocy-code:ci\nCOPY version.json /version.json\n' > /tmp/probe/Dockerfile
+          docker build -t grocy-code:ci /tmp/probe
           docker compose up -d
-          docker compose exec -T grocy-php test -f /var/www/grocy/ci-probe
+          docker compose exec -T grocy-php grep -q 9.9.9 /var/www/grocy/version.json
+          docker compose logs grocy-php | grep 'backed up the database'
+          ls -l data/backups
+          ls data/backups | grep -E '^grocy-4\.8\.[0-9]+-[0-9TZ]+\.db$'
+
+      - name: Check the downgrade guard refuses a newer database
+        working-directory: example
+        env:
+          GROCY_CODE_IMAGE: grocy-code:ci
+          GROCY_PHP_IMAGE: grocy-php:ci
+        run: |
+          docker compose exec -T grocy-php php -r '(new PDO("sqlite:/var/www/grocy/data/grocy.db"))->exec("INSERT INTO migrations (migration) VALUES (9000)");'
+          docker compose restart grocy-php || true
+          sleep 3
+          docker compose logs grocy-php | grep 'refusing to start an older Grocy'
+          [ "$(docker inspect -f '{{.State.Running}}' "$(docker compose ps -aq grocy-php)")" = false ]
 
       - name: Show container logs
         if: always()
