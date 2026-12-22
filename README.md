@@ -45,7 +45,7 @@ nginx is the stock Docker Official image and is not built here.
 
 - **On the host** (`iphoting/ansible-rpi`, role default `grocy_nginx_image`), it runs `nginx:stable-trixie`. That tag follows the stable line on Debian trixie, so patch releases and the yearly move to the next stable version (for example 1.30 to 1.32) arrive with `docker compose pull && docker compose up -d`, with no edit. Dependabot cannot watch Ansible variables, which is why the host uses this moving tag rather than a version.
 - **A new Debian release** means changing the `-trixie` suffix by hand on the host.
-- **In this repository**, `example/compose.yaml` pins `nginx:1.30-trixie` so that CI runs against a known version. Dependabot opens a pull request when a newer `-trixie` tag appears, which tests the Grocy site config against it before the host moves.
+- **In this repository**, `example/compose.yaml` uses the same `stable-trixie` tag, so CI tests the Grocy site config against the nginx the host will run. Dependabot is not used for nginx: it cannot tell nginx's stable line (even minor versions, such as 1.30) from mainline (odd, such as 1.31), and would propose mainline.
 - After a major nginx change, `docker compose exec grocy nginx -t` checks that the Grocy site config still loads.
 
 ## Upgrading Grocy itself

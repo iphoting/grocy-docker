@@ -2,7 +2,7 @@
 # Used by CI; the production compose file lives in iphoting/ansible-rpi.
 services:
   grocy:
-    image: docker.io/library/nginx:1.30-trixie
+    image: docker.io/library/nginx:stable-trixie
     volumes:
       - type: image
         source: ${GROCY_CODE_IMAGE:-ghcr.io/iphoting/grocy-code:latest}

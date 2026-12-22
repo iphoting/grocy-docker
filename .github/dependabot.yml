@@ -12,14 +12,6 @@ updates:
     commit-message:
       prefix: php
 
-  # nginx in the example compose file used by CI.
-  - package-ecosystem: docker-compose
-    directory: /example
-    schedule:
-      interval: weekly
-    commit-message:
-      prefix: nginx
-
   - package-ecosystem: github-actions
     directory: /
     schedule:
