@@ -9,6 +9,8 @@
 
 nginx runs the stock Docker Official image. The code image is mounted read-only at `/var/www/grocy` in both nginx and PHP-FPM with a Compose image mount (`type: image`, Docker Engine 28 or later). Only `/var/www/grocy/data` is writable; mount your data volume there. See `example/` for a working Compose file and nginx site.
 
+Compose does not pull the source of an image mount by itself, so `docker compose pull` would skip the code image. The example adds a `grocy-code` service with `deploy.replicas: 0`: it never runs, but it makes `docker compose pull` fetch the code image, and `docker compose up -d` then recreates nginx and PHP-FPM on the new code (both checked in CI).
+
 ## Tags
 
 - `grocy-code`: `4.8.1`, `4.8`, `latest`

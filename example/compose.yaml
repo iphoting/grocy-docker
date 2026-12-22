@@ -1,6 +1,14 @@
 # Example: stock nginx and the PHP-FPM runtime sharing the code image.
 # Used by CI; the production compose file lives in iphoting/ansible-rpi.
 services:
+  # Never runs (replicas: 0). It exists so that `docker compose pull`
+  # fetches the code image: Compose does not pull the source of an image
+  # mount on its own.
+  grocy-code:
+    image: ${GROCY_CODE_IMAGE:-ghcr.io/iphoting/grocy-code:latest}
+    deploy:
+      replicas: 0
+
   grocy:
     image: docker.io/library/nginx:stable-trixie
     volumes:

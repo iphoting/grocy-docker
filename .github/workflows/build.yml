@@ -28,10 +28,29 @@ jobs:
           docker version --format 'Docker Engine {{ .Server.Version }}'
           docker compose version
 
-      - name: Build both images
-        run: |
-          docker build --target code -t grocy-code:ci .
-          docker build --target php -t grocy-php:ci .
+      - uses: docker/setup-buildx-action@v4
+
+      # Shares the GitHub Actions cache with the amd64 publish build, so
+      # unchanged layers (the gd/intl compile above all) are not rebuilt.
+      - name: Build grocy-code
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          target: code
+          load: true
+          tags: grocy-code:ci
+          cache-from: type=gha,scope=code-linux-amd64
+          cache-to: type=gha,scope=code-linux-amd64,mode=max
+
+      - name: Build grocy-php
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          target: php
+          load: true
+          tags: grocy-php:ci
+          cache-from: type=gha,scope=php-linux-amd64
+          cache-to: type=gha,scope=php-linux-amd64,mode=max
 
       - name: Check PHP extensions, SQLite version and FPM pool
         run: |
@@ -64,9 +83,7 @@ jobs:
           test -f data/grocy.db
           docker compose exec -T grocy-php stat -c '%U' /var/www/grocy/data/grocy.db | grep -qx www-data
 
-      # Probe, not a gate: does "docker compose up -d" pick up a new code
-      # image under the same tag (the pull-and-up upgrade path)?
-      - name: Probe whether compose up recreates on a new code image
+      - name: Check compose up recreates on a new code image under the same tag
         working-directory: example
         env:
           GROCY_CODE_IMAGE: grocy-code:ci
@@ -75,51 +92,39 @@ jobs:
           printf 'FROM grocy-code:ci\nCOPY probe /ci-probe\n' > /tmp/Dockerfile.probe
           echo probe > /tmp/probe
           docker build -t grocy-code:ci -f /tmp/Dockerfile.probe /tmp
-          docker compose up -d 2>&1 | tee /tmp/up.log
-          if docker compose exec -T grocy-php test -f /var/www/grocy/ci-probe; then
-            echo "### compose up -d recreated on the new code image" >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "### compose up -d kept the old code image: use --force-recreate" >> "$GITHUB_STEP_SUMMARY"
-          fi
+          docker compose up -d
+          docker compose exec -T grocy-php test -f /var/www/grocy/ci-probe
 
       - name: Show container logs
         if: always()
         working-directory: example
         run: docker compose logs || true
 
+  # One native runner per platform (no emulation), pushed by digest and
+  # joined into multi-arch tags by the merge job.
   publish:
-    name: Publish to GHCR
+    name: Publish (${{ matrix.platform }})
     needs: test
     if: github.event_name != 'pull_request'
-    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - platform: linux/amd64
+            runner: ubuntu-latest
+          - platform: linux/arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
       packages: write
     steps:
       - uses: actions/checkout@v7
 
-      - name: Work out tags
-        id: tags
-        run: |
-          ver=$(sed -n 's/^ARG GROCY_VERSION=//p' Dockerfile)
-          php=$(sed -n 's/^FROM docker\.io\/library\/php:\([0-9]*\.[0-9]*\)-.* AS php$/\1/p' Dockerfile)
-          bases=$(sed -n 's/^FROM \(docker\.io\/library\/php:[^ ]*\) AS .*/\1/p' Dockerfile | sort -u | wc -l)
-          test "$bases" = 1  # both FROM lines must name the same PHP base
-          test -n "$ver" && test -n "$php"
-          {
-            echo "code<<EOF"
-            echo "$REGISTRY/grocy-code:$ver"
-            echo "$REGISTRY/grocy-code:${ver%.*}"
-            echo "$REGISTRY/grocy-code:latest"
-            echo "EOF"
-            echo "php<<EOF"
-            echo "$REGISTRY/grocy-php:latest"
-            echo "$REGISTRY/grocy-php:$php"
-            echo "$REGISTRY/grocy-php:$php-$(date -u +%Y%m%d)"
-            echo "EOF"
-          } >> "$GITHUB_OUTPUT"
+      - name: Name the cache scope
+        run: echo "ARCH=${PLATFORM//\//-}" >> "$GITHUB_ENV"
+        env:
+          PLATFORM: ${{ matrix.platform }}
 
-      - uses: docker/setup-qemu-action@v4
       - uses: docker/setup-buildx-action@v4
 
       - uses: docker/login-action@v4
@@ -130,37 +135,64 @@ jobs:
 
       # The code image changes only with the Grocy version, so the weekly
       # schedule rebuilds the PHP runtime alone.
-      - name: Publish grocy-code
+      - name: Build and push grocy-code by digest
+        id: code
         if: github.event_name != 'schedule'
         uses: docker/build-push-action@v7
         with:
           context: .
           target: code
-          platforms: linux/amd64,linux/arm64
-          push: true
-          tags: ${{ steps.tags.outputs.code }}
+          platforms: ${{ matrix.platform }}
+          outputs: type=image,name=${{ env.REGISTRY }}/grocy-code,push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=code-${{ env.ARCH }}
+          cache-to: type=gha,scope=code-${{ env.ARCH }},mode=max
 
-      - name: Publish grocy-php
+      # pull: a newer PHP base digest invalidates the cache, so the weekly
+      # run picks up security updates; otherwise layers come from cache.
+      - name: Build and push grocy-php by digest
+        id: php
         uses: docker/build-push-action@v7
         with:
           context: .
           target: php
-          platforms: linux/amd64,linux/arm64
+          platforms: ${{ matrix.platform }}
           pull: true
-          push: true
-          tags: ${{ steps.tags.outputs.php }}
+          outputs: type=image,name=${{ env.REGISTRY }}/grocy-php,push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=php-${{ env.ARCH }}
+          cache-to: type=gha,scope=php-${{ env.ARCH }},mode=max
 
-  # The host upgrade path is `docker compose pull && docker compose up -d`.
-  # Check that pull also fetches the code image, which is only a mount source.
-  pull-check:
-    name: Check compose pull fetches the published images
+      - name: Save digests
+        env:
+          CODE: ${{ steps.code.outputs.digest }}
+          PHP: ${{ steps.php.outputs.digest }}
+        run: |
+          mkdir -p digests/code digests/php
+          [ -z "$CODE" ] || touch "digests/code/${CODE#sha256:}"
+          touch "digests/php/${PHP#sha256:}"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: digests-${{ env.ARCH }}
+          path: digests/*
+          retention-days: 1
+
+  merge:
+    name: Tag multi-arch images
     needs: publish
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      packages: read
+      packages: write
     steps:
       - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: digests-*
+          path: digests
+          merge-multiple: true
+
+      - uses: docker/setup-buildx-action@v4
 
       - uses: docker/login-action@v4
         with:
@@ -168,14 +200,33 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Pull with the example compose file
+      - name: Create and push tags
+        run: |
+          ver=$(sed -n 's/^ARG GROCY_VERSION=//p' Dockerfile)
+          php=$(sed -n 's/^FROM docker\.io\/library\/php:\([0-9]*\.[0-9]*\)-.* AS php$/\1/p' Dockerfile)
+          bases=$(sed -n 's/^FROM \(docker\.io\/library\/php:[^ ]*\) AS .*/\1/p' Dockerfile | sort -u | wc -l)
+          test -n "$ver" && test -n "$php"
+          test "$bases" = 1  # both FROM lines must name the same PHP base
+          join() { image=$1; shift; refs=$(cd "digests/$image" && printf "$REGISTRY/grocy-$image@sha256:%s " *); \
+            tags=""; for t in "$@"; do tags="$tags -t $REGISTRY/grocy-$image:$t"; done; \
+            docker buildx imagetools create $tags $refs; }
+          if [ -n "$(ls digests/code 2>/dev/null)" ]; then
+            join code "$ver" "${ver%.*}" latest
+          fi
+          join php latest "$php" "$php-$(date -u +%Y%m%d)"
+
+  # The host upgrade path is `docker compose pull && docker compose up -d`.
+  # Check that pull fetches both published images, the code image included.
+  pull-check:
+    name: Check compose pull fetches the published images
+    needs: merge
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Pull with the example compose file (anonymous, as on the host)
         working-directory: example
         run: |
           docker compose pull
           docker image inspect "$REGISTRY/grocy-php:latest" --format 'grocy-php {{ .Id }}'
-          if docker image inspect "$REGISTRY/grocy-code:latest" --format 'grocy-code {{ .Id }}'; then
-            echo "### docker compose pull fetches the code image" >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "::error::docker compose pull did not fetch the code image"
-            exit 1
-          fi
+          docker image inspect "$REGISTRY/grocy-code:latest" --format 'grocy-code {{ .Id }}'
