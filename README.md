@@ -20,6 +20,10 @@ Both are multi-arch (`linux/amd64`, `linux/arm64`).
 
 ## Upgrading Grocy
 
+The "Watch Grocy releases" workflow checks Grocy's latest release every day. When a newer one appears, it opens a pull request that bumps `GROCY_VERSION` and `GROCY_SHA256` (copied from GitHub's checksum for the release zip) and starts the build and smoke test on it. Read the release notes, merge, and continue at step 3. It needs "Allow GitHub Actions to create and approve pull requests" under Settings > Actions > General. You can also run it by hand from the Actions tab.
+
+To upgrade by hand:
+
 1. Edit the two `ARG` lines at the top of `Dockerfile`: `GROCY_VERSION` and `GROCY_SHA256` (the sha256 of `grocy_<version>.zip` from the GitHub release).
 2. Open a pull request. CI builds both images and smoke-tests them. Merging publishes them.
 3. On the host, take a backup, then `docker compose pull && docker compose up -d`. Open Grocy once to run its database migrations.
@@ -52,7 +56,7 @@ nginx is the stock Docker Official image and is not built here.
 
 ## Upgrading Grocy itself
 
-Dependabot cannot watch Grocy releases (they are a zip download, not an image or package). Follow "Upgrading Grocy" above by hand.
+Dependabot cannot watch Grocy releases (they are a zip download, not an image or package); the "Watch Grocy releases" workflow does that instead (see "Upgrading Grocy" above).
 
 ## First run
 

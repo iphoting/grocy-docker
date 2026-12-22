@@ -105,7 +105,9 @@ jobs:
   publish:
     name: Publish (${{ matrix.platform }})
     needs: test
-    if: github.event_name != 'pull_request'
+    # Publish only from main: the release watcher dispatches this workflow
+    # on its branches to test them.
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     strategy:
       matrix:
         include:

@@ -1,0 +1,99 @@
+---
+name: Watch Grocy releases
+
+# Opens a pull request when Grocy publishes a newer release: bumps
+# GROCY_VERSION and GROCY_SHA256 in the Dockerfile, with the checksum copied
+# from GitHub's digest for the release zip (the build verifies the zip
+# against it). Needs "Allow GitHub Actions to create and approve pull
+# requests" under Settings > Actions > General.
+
+on:
+  schedule:
+    - cron: '41 0 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+  actions: write
+
+jobs:
+  check:
+    name: Check for a new Grocy release
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Compare the latest release with the Dockerfile
+        id: release
+        run: |
+          current=$(sed -n 's/^ARG GROCY_VERSION=//p' Dockerfile)
+          current_sha=$(sed -n 's/^ARG GROCY_SHA256=//p' Dockerfile)
+          release=$(gh api repos/grocy/grocy/releases/latest)
+          tag=$(jq -r .tag_name <<<"$release")
+          ver=${tag#v}
+          digest=$(jq -r --arg n "grocy_${ver}.zip" '.assets[] | select(.name == $n) | .digest // empty' <<<"$release")
+          sha=${digest#sha256:}
+          echo "current $current, latest $ver (sha256 ${sha:-missing})"
+          if ! [[ "$sha" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::No sha256 digest for grocy_${ver}.zip in release $tag"
+            exit 1
+          fi
+          if [ "$ver" = "$current" ]; then
+            if [ "$sha" != "$current_sha" ]; then
+              echo "::error::GitHub's checksum for grocy_${ver}.zip no longer matches the Dockerfile; the release file may have been replaced"
+              exit 1
+            fi
+            echo "Up to date."
+            exit 0
+          fi
+          if [ "$(printf '%s\n%s\n' "$current" "$ver" | sort -V | tail -1)" != "$ver" ]; then
+            echo "Latest release $ver is older than $current."
+            exit 0
+          fi
+          branch="grocy-$ver"
+          if git ls-remote --exit-code --heads origin "$branch" >/dev/null; then
+            echo "Branch $branch already exists; a pull request is open or was closed."
+            exit 0
+          fi
+          {
+            echo "ver=$ver"
+            echo "current=$current"
+            echo "sha=$sha"
+            echo "branch=$branch"
+            echo "url=$(jq -r .html_url <<<"$release")"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Open a pull request
+        if: steps.release.outputs.ver != ''
+        env:
+          VER: ${{ steps.release.outputs.ver }}
+          CURRENT: ${{ steps.release.outputs.current }}
+          SHA: ${{ steps.release.outputs.sha }}
+          BRANCH: ${{ steps.release.outputs.branch }}
+          URL: ${{ steps.release.outputs.url }}
+        run: |
+          sed -i -e "s/^ARG GROCY_VERSION=.*/ARG GROCY_VERSION=$VER/" \
+                 -e "s/^ARG GROCY_SHA256=.*/ARG GROCY_SHA256=$SHA/" Dockerfile
+          git diff --stat
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$BRANCH"
+          git commit -am "grocy: $CURRENT -> $VER"
+          git push -u origin "$BRANCH"
+          gh pr create --base main --head "$BRANCH" --title "grocy: $CURRENT -> $VER" --body "$(cat <<BODY
+          Grocy $VER is out: $URL
+
+          This bumps \`GROCY_VERSION\` and \`GROCY_SHA256\` (copied from GitHub's digest for \`grocy_$VER.zip\`; the build verifies the zip against it).
+
+          Before merging:
+          - Read the release notes, and check the "Platform Support" section of Grocy's README still lists the PHP version in the \`FROM\` lines.
+          - Merging publishes \`grocy-code:latest\`. On the host, back up before \`docker compose pull && docker compose up -d\`: Grocy's database migrations are one-way.
+          BODY
+          )"
+          # Pull requests opened with GITHUB_TOKEN start no workflows, but a
+          # dispatch does: run the build and smoke test on the branch (it
+          # publishes nothing outside main).
+          gh workflow run build.yml --ref "$BRANCH"
