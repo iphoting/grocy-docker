@@ -149,3 +149,33 @@ jobs:
           pull: true
           push: true
           tags: ${{ steps.tags.outputs.php }}
+
+  # The host upgrade path is `docker compose pull && docker compose up -d`.
+  # Check that pull also fetches the code image, which is only a mount source.
+  pull-check:
+    name: Check compose pull fetches the published images
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Pull with the example compose file
+        working-directory: example
+        run: |
+          docker compose pull
+          docker image inspect "$REGISTRY/grocy-php:latest" --format 'grocy-php {{ .Id }}'
+          if docker image inspect "$REGISTRY/grocy-code:latest" --format 'grocy-code {{ .Id }}'; then
+            echo "### docker compose pull fetches the code image" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::error::docker compose pull did not fetch the code image"
+            exit 1
+          fi
