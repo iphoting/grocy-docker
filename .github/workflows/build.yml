@@ -1,0 +1,149 @@
+---
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    # Weekly PHP runtime rebuild for Debian and PHP security updates.
+    - cron: '17 3 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  REGISTRY: ghcr.io/${{ github.repository_owner }}
+
+jobs:
+  test:
+    name: Build and smoke-test (amd64)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Show Docker and Compose versions
+        run: |
+          docker version --format 'Docker Engine {{ .Server.Version }}'
+          docker compose version
+
+      - name: Build both images
+        run: |
+          docker build --target code -t grocy-code:ci .
+          docker build --target php -t grocy-php:ci .
+
+      - name: Check PHP extensions, SQLite version and FPM pool
+        run: |
+          docker run --rm --entrypoint php grocy-php:ci -m | grep -qx gd
+          docker run --rm --entrypoint php grocy-php:ci -m | grep -qx intl
+          docker run --rm --entrypoint php grocy-php:ci -r 'echo (new PDO("sqlite::memory:"))->query("select sqlite_version()")->fetchColumn(), PHP_EOL;'
+          docker run --rm --entrypoint php-fpm grocy-php:ci -tt 2>&1 | grep -E 'pm = ondemand'
+
+      - name: Run stock nginx and PHP-FPM with the code image mounted
+        working-directory: example
+        env:
+          GROCY_CODE_IMAGE: grocy-code:ci
+          GROCY_PHP_IMAGE: grocy-php:ci
+        run: |
+          mkdir -p data
+          docker compose up -d
+          docker compose exec -T grocy nginx -t
+          # The code mount is read-only; only data/ is writable.
+          ! docker compose exec -T grocy-php touch /var/www/grocy/ci-write-test
+          docker compose exec -T grocy-php touch /var/www/grocy/data/ci-write-test
+          docker compose exec -T grocy-php php -r 'echo ini_get("date.timezone"), PHP_EOL;' | grep -qx Asia/Singapore
+          for i in $(seq 1 30); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' -L http://localhost:8080/ || true)
+            [ "$code" = 200 ] && break
+            sleep 2
+          done
+          echo "HTTP $code"
+          [ "$code" = 200 ]
+          curl -fsS -o /dev/null http://localhost:8080/robots.txt
+          test -f data/grocy.db
+          docker compose exec -T grocy-php stat -c '%U' /var/www/grocy/data/grocy.db | grep -qx www-data
+
+      # Probe, not a gate: does "docker compose up -d" pick up a new code
+      # image under the same tag (the pull-and-up upgrade path)?
+      - name: Probe whether compose up recreates on a new code image
+        working-directory: example
+        env:
+          GROCY_CODE_IMAGE: grocy-code:ci
+          GROCY_PHP_IMAGE: grocy-php:ci
+        run: |
+          printf 'FROM grocy-code:ci\nCOPY probe /ci-probe\n' > /tmp/Dockerfile.probe
+          echo probe > /tmp/probe
+          docker build -t grocy-code:ci -f /tmp/Dockerfile.probe /tmp
+          docker compose up -d 2>&1 | tee /tmp/up.log
+          if docker compose exec -T grocy-php test -f /var/www/grocy/ci-probe; then
+            echo "### compose up -d recreated on the new code image" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "### compose up -d kept the old code image: use --force-recreate" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Show container logs
+        if: always()
+        working-directory: example
+        run: docker compose logs || true
+
+  publish:
+    name: Publish to GHCR
+    needs: test
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Work out tags
+        id: tags
+        run: |
+          ver=$(sed -n 's/^ARG GROCY_VERSION=//p' Dockerfile)
+          php=$(sed -n 's/^ARG PHP_IMAGE=.*:\([0-9]*\.[0-9]*\).*/\1/p' Dockerfile)
+          test -n "$ver" && test -n "$php"
+          {
+            echo "code<<EOF"
+            echo "$REGISTRY/grocy-code:$ver"
+            echo "$REGISTRY/grocy-code:${ver%.*}"
+            echo "$REGISTRY/grocy-code:latest"
+            echo "EOF"
+            echo "php<<EOF"
+            echo "$REGISTRY/grocy-php:latest"
+            echo "$REGISTRY/grocy-php:$php"
+            echo "$REGISTRY/grocy-php:$php-$(date -u +%Y%m%d)"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-buildx-action@v4
+
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # The code image changes only with the Grocy version, so the weekly
+      # schedule rebuilds the PHP runtime alone.
+      - name: Publish grocy-code
+        if: github.event_name != 'schedule'
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          target: code
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.tags.outputs.code }}
+
+      - name: Publish grocy-php
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          target: php
+          platforms: linux/amd64,linux/arm64
+          pull: true
+          push: true
+          tags: ${{ steps.tags.outputs.php }}

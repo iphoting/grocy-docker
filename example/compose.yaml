@@ -1,0 +1,24 @@
+# Example: stock nginx and the PHP-FPM runtime sharing the code image.
+# Used by CI; the production compose file lives in iphoting/ansible-rpi.
+services:
+  grocy:
+    image: docker.io/library/nginx:1.30-trixie
+    volumes:
+      - type: image
+        source: ${GROCY_CODE_IMAGE:-ghcr.io/iphoting/grocy-code:latest}
+        target: /var/www/grocy
+      - ./nginx-grocy.conf:/etc/nginx/conf.d/default.conf:ro
+    ports:
+      - "8080:80"
+    depends_on:
+      - grocy-php
+
+  grocy-php:
+    image: ${GROCY_PHP_IMAGE:-ghcr.io/iphoting/grocy-php:latest}
+    environment:
+      TZ: Asia/Singapore
+    volumes:
+      - type: image
+        source: ${GROCY_CODE_IMAGE:-ghcr.io/iphoting/grocy-code:latest}
+        target: /var/www/grocy
+      - ./data:/var/www/grocy/data
