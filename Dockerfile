@@ -15,7 +15,7 @@ ARG GROCY_SHA256=5fa8724ae2441f327c319c9b21ff2e583f09d9458f77f44cc78ff980d6e938e
 
 # The PHP base is written out in both FROM lines (not as an ARG) so that
 # Dependabot can see and bump it; keep the two lines the same.
-FROM docker.io/library/php:8.5-fpm-trixie AS source
+FROM docker.io/library/php:8.6-fpm-trixie AS source
 ARG GROCY_VERSION
 ARG GROCY_SHA256
 RUN set -eux; \
@@ -41,7 +41,7 @@ LABEL org.opencontainers.image.source="https://github.com/iphoting/grocy-docker"
       org.opencontainers.image.licenses="MIT"
 COPY --from=source /grocy/ /
 
-FROM docker.io/library/php:8.5-fpm-trixie AS php
+FROM docker.io/library/php:8.6-fpm-trixie AS php
 LABEL org.opencontainers.image.source="https://github.com/iphoting/grocy-docker" \
       org.opencontainers.image.title="grocy-php" \
       org.opencontainers.image.description="PHP-FPM runtime for Grocy (gd, intl); mount grocy-code at /var/www/grocy"
